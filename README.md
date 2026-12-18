@@ -8,8 +8,9 @@ The popup uses the chat window's own colours and font.
 
 ![jhover showing 食べられなかった → 食べる in a HexChat channel](docs/cover.png)
 
-Requires HexChat 2.16.2 on Linux (X11). The plugin checks the running HexChat
-at load time and stays inactive if it doesn't match.
+Requires HexChat 2.16.2 on Linux (X11). At load time the plugin checks that
+the running HexChat reports version 2.16.2 and that its chat widget has the
+expected memory layout, and stays inactive if either doesn't match.
 
 ## Install
 
@@ -23,8 +24,14 @@ from then on. If an older version is already loaded,
 use `/reload jhover.so` instead. Without the dictionary the popup falls back to
 showing the hovered character.
 
-Rebuilding the plugin needs the GTK2 headers (`sudo apt install libgtk2.0-dev`).
-`make dict` needs only Python 3 and curl.
+Building the plugin needs a C compiler and the GTK2 headers
+(`sudo apt install build-essential libgtk2.0-dev`). `make dict` needs only
+Python 3 and curl.
+
+HexChat keeps the dictionary files memory-mapped while it runs, so don't copy
+or edit `jmdict.dat` and `jmdict.idx` in place: HexChat would crash on the next
+lookup. Write new files and rename them over the old ones, which is what
+`make dict` does, then type `/jhover reload`.
 
 ## Commands
 
@@ -65,15 +72,20 @@ widget (`GtkXText`) in the GTK2 window tree, listens for mouse motion, and maps
 the pointer to a character with a copy of HexChat's private hit-testing code.
 It is built against the vendored HexChat 2.16.2 headers in
 `third_party/hexchat/` (2.16.2 is the final release). At load time it checks
-that `sizeof(GtkXText)` matches the running HexChat and refuses to attach if
-not. Because that code is adapted from HexChat, the plugin is
+that HexChat reports version 2.16.2 and that `sizeof(GtkXText)` matches the
+running HexChat, and refuses to attach if not. Because that code is adapted from HexChat, the plugin is
 GPL-2.0-or-later.
 
 ## Tests
 
 ```
-make test       # 52 lookup cases in tests/cases.tsv
+make dict       # the lookup cases need the real dictionary
+make test       # robustness checks, then 52 lookup cases in tests/cases.tsv
+make test-asan  # the same with AddressSanitizer and UBSan
 ```
+
+`tests/robustness.c` builds tiny dictionaries of its own and checks that
+malformed index files and cut-off UTF-8 input don't cause out-of-bounds reads.
 
 `make jhover-debug.so` builds a version with extra commands for testing:
 `/jhover check` compares glyph widths with HexChat's, `/jhover popshot` and

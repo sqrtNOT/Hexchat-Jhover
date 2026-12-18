@@ -282,6 +282,17 @@ init_rules (void)
 		add_rule (te_aux[j].from, te_aux[j].to, te_aux[j].in, JT_TE, te_aux[j].reason);
 }
 
+void
+jdict_shutdown (void)
+{
+	if (rules)
+		g_array_free (rules, TRUE);
+	if (rule_strings)
+		g_ptr_array_free (rule_strings, TRUE);
+	rules = NULL;
+	rule_strings = NULL;
+}
+
 static void
 candidate_free (gpointer p)
 {
@@ -402,6 +413,17 @@ key_cmp (const char *line, const char *end, const char *key, size_t klen)
 	return (llen > klen) - (llen < klen);
 }
 
+/* Reads a decimal number from [*p, end), stopping at the first non-digit.
+ * Saturates instead of overflowing. */
+static guint64
+read_num (const char **p, const char *end)
+{
+	guint64 n = 0;
+	for (; *p < end && g_ascii_isdigit (**p); (*p)++)
+		n = (n > (G_MAXUINT64 - 9) / 10) ? G_MAXUINT64 : n * 10 + (guint64) (**p - '0');
+	return n;
+}
+
 /* Calls fn for every index line whose key equals key, with the entry's
  * offset in the dat file and the frequency rank of that particular form. */
 static void
@@ -434,10 +456,15 @@ idx_find (JDict *d, const char *key, void (*fn) (gsize off, int rank, gpointer d
 		if (key_cmp (ls, le, key, klen) != 0)
 			break;
 		{
-			char *rest;
-			gsize off = g_ascii_strtoull (ls + klen + 1, &rest, 10);
-			int rank = (*rest == '\t') ? atoi (rest + 1) : 999;
-			fn (off, rank, data);
+			/* "key \t offset \t rank"; parse only up to le, which may be the end of the file */
+			const char *p = ls + klen;
+			if (p < le && *p++ == '\t')
+			{
+				guint64 off = read_num (&p, le), rank = 999;
+				if (p < le && *p++ == '\t')
+					rank = MIN (read_num (&p, le), 999);
+				fn ((gsize) MIN (off, G_MAXSIZE), (int) rank, data);
+			}
 		}
 		lo = (le - base) + 1;
 	}
@@ -594,12 +621,22 @@ jdict_lookup (JDict *d, const char *text, int max_results, int *match_bytes)
 {
 	GPtrArray *results = g_ptr_array_new_with_free_func (result_free);
 	GHashTable *seen = g_hash_table_new (g_direct_hash, g_direct_equal);
-	char *folded = fold_kana (text);
+	const char *valid_end;
+	char *folded;
 	const char *cut[MAX_PREFIX_CHARS + 1];
 	int n = 0, len;
 
 	if (match_bytes)
 		*match_bytes = 0;
+
+	/* Only look at the valid UTF-8 at the start: the code below steps through
+	 * the text a character at a time and would run past a cut-off one. */
+	g_utf8_validate (text, -1, &valid_end);
+	{
+		char *valid = g_strndup (text, valid_end - text);
+		folded = fold_kana (valid);
+		g_free (valid);
+	}
 
 	/* character boundaries of the first MAX_PREFIX_CHARS characters */
 	{

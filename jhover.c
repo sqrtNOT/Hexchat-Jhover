@@ -66,8 +66,11 @@ typedef struct {
 /* ---------------------------------------------------------------------------- */
 
 #define PNAME "jhover"
-#define PDESC "Shift+hover character lookup (proof of concept)"
-#define PVERSION "0.2"
+#define PDESC "Shift+hover Japanese dictionary popup (JMdict)"
+#define PVERSION "0.3"
+#ifndef HEXCHAT_TARGET
+#define HEXCHAT_TARGET "2.16.2"   /* the version whose private headers are vendored */
+#endif
 #define LOOKAHEAD_CHARS 20
 #define MAX_RESULTS 5
 #define MAX_SENSES 4
@@ -86,6 +89,7 @@ static hexchat_hook *cmd_hook, *scan_hook;
 
 static GType xtext_type;
 static gboolean struct_ok;
+static gboolean version_ok;
 static PangoAttrList *attr_lists[4];
 
 static GtkWidget *popup, *popup_box, *popup_label;
@@ -900,6 +904,17 @@ find_xtexts (GtkWidget *w, gpointer data)
 		gtk_container_forall (GTK_CONTAINER (w), find_xtexts, data);
 }
 
+/* The hit-testing code is copied from HexChat 2.16.2, so the running HexChat
+ * must report that version (distro builds keep it; a suffix like "2.16.2-dirty"
+ * is fine, "2.16.20" is not). */
+static gboolean
+check_version (void)
+{
+	const char *v = hexchat_get_info (ph, "version");
+	size_t n = strlen (HEXCHAT_TARGET);
+	return v && !strncmp (v, HEXCHAT_TARGET, n) && !g_ascii_isdigit (v[n]) && v[n] != '.';
+}
+
 /* Struct layout must match the running HexChat, or we would read garbage. */
 static gboolean
 check_struct (void)
@@ -909,6 +924,8 @@ check_struct (void)
 
 	if (struct_ok)
 		return TRUE;
+	if (!version_ok)
+		return FALSE;
 	xtext_type = g_type_from_name ("GtkXText");
 	if (!xtext_type)
 		return FALSE;   /* no chat widget created yet; try again later */
@@ -1258,6 +1275,10 @@ hexchat_plugin_init (hexchat_plugin *plugin_handle, char **plugin_name,
 	*plugin_desc = PDESC;
 	*plugin_version = PVERSION;
 
+	version_ok = check_version ();
+	if (!version_ok)
+		hexchat_printf (ph, PNAME ": built for HexChat " HEXCHAT_TARGET " but this is %s; not attaching.",
+		                hexchat_get_info (ph, "version"));
 	init_attr_lists ();
 	dict_load (FALSE);
 	cmd_hook = hexchat_hook_command (ph, "JHOVER", HEXCHAT_PRI_NORM, cmd_cb,
@@ -1265,8 +1286,9 @@ hexchat_plugin_init (hexchat_plugin *plugin_handle, char **plugin_name,
 	scan_hook = hexchat_hook_timer (ph, 2000, scan_cb, NULL);
 	scan_cb (NULL);
 
-	hexchat_printf (ph, PNAME " %s loaded%s. Hold Shift and point at chat text.",
-	                PVERSION, struct_ok ? "" : " (waiting for chat widget)");
+	hexchat_printf (ph, PNAME " %s loaded%s.", PVERSION,
+	                !version_ok ? " but inactive" :
+	                struct_ok ? ". Hold Shift and point at chat text" : " (waiting for chat widget)");
 	return 1;
 }
 
@@ -1291,6 +1313,7 @@ hexchat_plugin_deinit (void)
 	cache_clear ();
 	jdict_close (dict);
 	dict = NULL;
+	jdict_shutdown ();
 	hexchat_print (ph, PNAME " unloaded");
 	return 1;
 }

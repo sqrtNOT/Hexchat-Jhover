@@ -30,8 +30,13 @@ typedef struct {
 	int sort_key;     /* rank adjusted for rule priority */
 } JResult;
 
+/* The dictionary files are memory-mapped while open: replace them with a
+ * new file (rename), never rewrite them in place. */
 JDict *jdict_open (const char *dir, GError **err);
 void jdict_close (JDict *d);
+/* Frees the deinflection rules, which are shared by all dictionaries. Call
+ * it once nothing uses jdict any more (plugin unload); they are rebuilt on demand. */
+void jdict_shutdown (void);
 
 /* Longest-match lookup at the start of text. Returns JResult* (free with
  * jdict_results_free); *match_bytes gets the longest match length in bytes. */

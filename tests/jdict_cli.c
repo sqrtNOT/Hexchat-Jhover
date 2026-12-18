@@ -108,9 +108,13 @@ main (int argc, char **argv)
 	}
 	if (argc >= 4 && !strcmp (argv[1], "-t"))
 	{
+		int rc;
 		if (!(d = jdict_open (argv[2], &err)))
 			return fprintf (stderr, "%s\n", err->message), 2;
-		return run_tests (d, argv[3]);
+		rc = run_tests (d, argv[3]);
+		jdict_close (d);
+		jdict_shutdown ();
+		return rc;
 	}
 	if (argc < 3)
 		return fprintf (stderr, "usage: jdict_cli DICTDIR TEXT...\n"), 2;
