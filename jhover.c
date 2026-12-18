@@ -14,6 +14,7 @@
  * src/fe-gtk/xtext.c, so this file is GPL-2.0-or-later like HexChat.
  */
 
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <gtk/gtk.h>
@@ -67,7 +68,7 @@ typedef struct {
 
 #define PNAME "jhover"
 #define PDESC "Shift+hover Japanese dictionary popup (JMdict)"
-#define PVERSION "0.3"
+#define PVERSION "0.3.1"
 #ifndef HEXCHAT_TARGET
 #define HEXCHAT_TARGET "2.16.2"   /* the version whose private headers are vendored */
 #endif
@@ -364,6 +365,37 @@ visible_text_from (textentry *ent, int off, int max_chars)
 
 /* ------------------------------------------------------------------ popup */
 
+/* When the popup moves or closes, X fills the part of HexChat's window it
+ * uncovers with that window's background until HexChat repaints it a moment
+ * later. GTK2 child widgets have no X windows of their own, so that is the
+ * toplevel's background: the GTK theme colour, light grey in most themes,
+ * which flashes as grey boxes along the popup's edges. With no background X
+ * leaves the popup's last pixels there instead, and HexChat paints over them.
+ * So the toplevel has no background while the popup is open. */
+static GtkWidget *bg_top;
+
+static void
+bg_restore (void)
+{
+	if (!bg_top)
+		return;
+	if (bg_top->window)
+		gtk_style_set_background (bg_top->style, bg_top->window, GTK_STATE_NORMAL);
+	g_object_remove_weak_pointer (G_OBJECT (bg_top), (gpointer *) &bg_top);
+	bg_top = NULL;
+}
+
+static void
+bg_off (GtkWidget *top)
+{
+	if (top == bg_top || !top->window)
+		return;
+	bg_restore ();
+	gdk_window_set_back_pixmap (top->window, NULL, FALSE);
+	bg_top = top;
+	g_object_add_weak_pointer (G_OBJECT (bg_top), (gpointer *) &bg_top);
+}
+
 static gboolean popup_frozen;   /* debug captures: ignore hide requests */
 
 static void
@@ -373,6 +405,7 @@ popup_hide (void)
 		return;
 	if (popup)
 		gtk_widget_hide (popup);
+	bg_restore ();   /* after the hide, so the area it uncovers isn't filled either */
 	last_ent = NULL;
 	last_off = -1;
 }
@@ -454,6 +487,8 @@ popup_show (GtkWidget *w, const char *markup, int root_x, int root_y)
 		gtk_container_add (GTK_CONTAINER (popup), popup_box);
 		gtk_widget_show_all (popup_box);
 	}
+
+	bg_off (gtk_widget_get_toplevel (w));
 
 	/* match the chat window: its background, text colour and font */
 	border = mix (&xt->palette[XTEXT_FG], &xt->palette[XTEXT_BG], 0.6);
@@ -975,6 +1010,73 @@ current_xtext (void)
 	return NULL;
 }
 
+#ifdef JHOVER_DEBUG
+/* /jhover sweep state: moves the popup along a line from the main loop */
+static struct {
+	GtkWidget *w;
+	int fx, fy, ox, oy, step;
+	gboolean active;
+} sweep;
+
+static gboolean
+sweep_step (gpointer data)
+{
+	GtkWidget *top = gtk_widget_get_toplevel (sweep.w);
+	int x = sweep.fx + (sweep.step % 40) * 6, tx, ty;
+	char *m;
+
+	if (sweep.step++ == 80)
+	{
+		popup_frozen = FALSE;
+		popup_hide ();
+		sweep.active = FALSE;
+		DBG ("sweep: done\n");
+		return FALSE;
+	}
+	if ((m = describe_at (sweep.w, x, sweep.fy, NULL, NULL)))
+	{
+		gtk_widget_translate_coordinates (sweep.w, top, x, sweep.fy, &tx, &ty);
+		popup_show (sweep.w, m, sweep.ox + tx, sweep.oy + ty);
+		g_free (m);
+	}
+	return TRUE;
+}
+
+static gboolean
+sweep_start (gpointer data)
+{
+	popup_frozen = TRUE;
+	g_timeout_add (30, sweep_step, NULL);
+	return FALSE;
+}
+
+/* Finds the first visible place where text starts; *fx, *fy get a point
+ * inside its first character in widget pixels, or -1 if it isn't on screen. */
+static void
+find_on_screen (GtkWidget *w, Hook *h, const char *text, int *fx, int *fy)
+{
+	GtkXText *xt = (GtkXText *) w;
+	long want = g_utf8_strlen (text, -1);
+	int x, y;
+
+	*fx = *fy = -1;
+	pango_layout_set_font_description (h->layout, xt->font->font);
+	for (y = xt->fontsize / 2; y < w->allocation.height && *fx < 0; y += xt->fontsize)
+		for (x = 0; x < w->allocation.width && *fx < 0; x += 3)
+		{
+			int off;
+			textentry *e = xt_find_char (xt, h->layout, x, y, &off);
+			if (e)
+			{
+				char *t = visible_text_from (e, off, want);
+				if (!strcmp (t, text))
+					*fx = x + 5, *fy = y;
+				g_free (t);
+			}
+		}
+}
+#endif
+
 static int
 cmd_cb (char *word[], char *word_eol[], void *userdata)
 {
@@ -1107,10 +1209,8 @@ cmd_cb (char *word[], char *word_eol[], void *userdata)
 		 * starts and save the HexChat window with the popup and a pointer drawn in.
 		 * Renders offscreen, so other windows on the screen never end up in it. */
 		GtkWidget *w = current_xtext (), *top;
-		GtkXText *xt = (GtkXText *) w;
 		Hook *h = w ? hook_for (G_OBJECT (w)) : NULL;
-		int x, y, fx = -1, fy = -1, tx, ty, px, py, n;
-		long want = g_utf8_strlen (word[3], -1);
+		int fx = -1, fy = -1, tx, ty, px, py, n;
 		GdkPixmap *pm;
 		GdkPixbuf *win, *pop, *cur;
 		GdkCursor *cursor;
@@ -1118,20 +1218,7 @@ cmd_cb (char *word[], char *word_eol[], void *userdata)
 
 		if (!h || !struct_ok)
 			return HEXCHAT_EAT_ALL;
-		pango_layout_set_font_description (h->layout, xt->font->font);
-		for (y = xt->fontsize / 2; y < w->allocation.height && fx < 0; y += xt->fontsize)
-			for (x = 0; x < w->allocation.width && fx < 0; x += 3)
-			{
-				int off;
-				textentry *e = xt_find_char (xt, h->layout, x, y, &off);
-				if (e)
-				{
-					char *t = visible_text_from (e, off, want);
-					if (!strcmp (t, word[3]))
-						fx = x + 5, fy = y;
-					g_free (t);
-				}
-			}
+		find_on_screen (w, h, word[3], &fx, &fy);
 		top = gtk_widget_get_toplevel (w);
 		pm = gtk_widget_get_snapshot (top, NULL);
 		win = gdk_pixbuf_get_from_drawable (NULL, pm, gtk_widget_get_colormap (top), 0, 0, 0, 0,
@@ -1193,6 +1280,36 @@ cmd_cb (char *word[], char *word_eol[], void *userdata)
 		g_object_unref (win);
 		g_object_unref (pop);
 		g_free (m);
+	}
+	else if (!g_ascii_strcasecmp (sub, "sweep") && *word[3] && *word[4])
+	{
+		/* /jhover sweep TEXT FILE: writes "W H X Y" (the HexChat window on the
+		 * screen) to FILE, waits 1.5 s so a screen recorder can start, then moves
+		 * the popup along the line where TEXT starts, 6 pixels every 30 ms like
+		 * a moving pointer, twice. Runs from HexChat's own main loop, so redraws
+		 * happen as they do with a real pointer. */
+		GtkWidget *w = current_xtext (), *top;
+		Hook *h = w ? hook_for (G_OBJECT (w)) : NULL;
+		char *info;
+
+		if (!h || !struct_ok || sweep.active)
+			return HEXCHAT_EAT_ALL;
+		memset (&sweep, 0, sizeof sweep);
+		find_on_screen (w, h, word[3], &sweep.fx, &sweep.fy);
+		if (sweep.fx < 0)
+		{
+			DBG ("sweep: %s not found on screen\n", word[3]);
+			return HEXCHAT_EAT_ALL;
+		}
+		sweep.w = w;
+		sweep.active = TRUE;
+		top = gtk_widget_get_toplevel (w);
+		gdk_window_get_origin (top->window, &sweep.ox, &sweep.oy);
+		info = g_strdup_printf ("%d %d %d %d\n", top->allocation.width, top->allocation.height,
+		                        sweep.ox, sweep.oy);
+		g_file_set_contents (word[4], info, -1, NULL);
+		g_free (info);
+		g_timeout_add (1500, sweep_start, NULL);
 	}
 	else if (!g_ascii_strcasecmp (sub, "resize") && *word[4])
 	{
@@ -1308,6 +1425,7 @@ hexchat_plugin_deinit (void)
 		gtk_widget_destroy (popup);
 		popup = NULL;
 	}
+	bg_restore ();
 	for (i = 0; i < 4; i++)
 		pango_attr_list_unref (attr_lists[i]);
 	cache_clear ();

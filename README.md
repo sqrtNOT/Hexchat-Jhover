@@ -89,8 +89,9 @@ malformed index files and cut-off UTF-8 input don't cause out-of-bounds reads.
 
 `make jhover-debug.so` builds a version with extra commands for testing:
 `/jhover check` compares glyph widths with HexChat's, `/jhover popshot` and
-`/jhover cover` save the popup or the whole window as PNG, and everything is
-logged to stderr.
+`/jhover cover` save the popup or the whole window as PNG, `/jhover sweep`
+moves the popup along a line of text so a screen recorder can catch redraw
+flicker, and everything is logged to stderr.
 
 ## Regenerating the cover image
 
